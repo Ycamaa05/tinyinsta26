@@ -96,6 +96,3 @@ Pour F, l'hypothèse n'est confirmée qu'en partie. Le temps augmente très peu 
 5. **Chemin de code réellement exercé.** Deux limites. D'abord, avec `-u 1`, le Locust fourni n'interroge qu'un seul utilisateur (`<préfixe>_u00000`) : les médianes de la partie 1 portent donc sur un seul compte et non sur un échantillon. Ensuite, la courbe en F correspond à deux chemins de code différents (`IN` unique, puis boucle séquentielle) ; c'est la rupture de la courbe qui me l'a révélé, et non une vérification directe.
 6. **Coût de la campagne.** Voir la section 5.
 
-## 5. Coût de la campagne
-
-{{COST_SECTION}}
