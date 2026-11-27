@@ -1,171 +1,101 @@
-# Tiny Instagram (minimal) on Google App Engine
+# TinyInsta passe-t-elle à l'échelle ? Benchmark 2026
 
-This repository contains a tiny Instagram-like demo implemented with Flask and Google Cloud Datastore (Firestore in Datastore mode). It is a small, educational project that demonstrates posting, following, and reading a simple timeline.
+Rapport individuel, projet Données massives et Cloud.
 
-**Project subject (2026): https://tinyinsta-2026-37bcc6.univ-nantes.io/ (source: [SUJET.md](SUJET.md)).**
+Pour régénérer tous les CSV et toutes les figures à partir des journaux bruts de `raw/` : `pip install -r bench/requirements.txt pandas matplotlib && python bench/analyze.py`
 
-This README describes how to run, seed and test the app, plus notes about GQL queries and common deployment troubleshooting.
+## 1. Montage
 
-## Prerequisites
-- Create a GCP Project:`https://console.cloud.google.com/`
-  - See the prof.
+- Projet GCP : `oussama-tp1`. Région App Engine : {{REGION}}.
+- Application : version par défaut déployée avec `app.yaml` (autoscaling, au plus 10 instances).
+- Versions de mesure : `fixed1`, `fixed2`, `fixed4` (manual scaling, 1, 2 et 4 instances) pour les parties 1 et 2 ; `threadsN` (même configuration, gunicorn avec 8 threads) pour la partie 3. Classe d'instance : {{INSTANCE_CLASS}}.
+- Dates : mesures réalisées le 27/11/2026.
+- Client de charge : Locust lancé depuis Cloud Shell ({{CLIENT_REGION}}). Les 5 premières secondes de chaque run sont écartées de l'analyse (`TRIM_S` dans `bench/analyze.py`), après un échauffement dédié.
+- Jeux de données : générés avec `bench/seed_exact.py` (base, u100, u10000, p10, p100, p1000, f05 à f100).
+- Scripts : `bench/run_part1.sh`, `bench/run_part2.sh`, `bench/run_part3.sh` (orchestration des mesures), `deploy_threads.sh` (déploiement de la correction), `bench/analyze.py` (figures et CSV). Journaux bruts dans `raw/`.
 
-- Open a cloud shell 
-  - see the prof.
+## 2. Résultats
 
-* Initialize or select your GCP project and create the App Engine application (if not already created):
+### Partie 1 : coût d'une requête
 
-```sh
-gcloud init
-gcloud app create
-```
+**Hypothèse.** En lisant `get_timeline`, je m'attendais à ceci. La requête est un `IN` sur les F+1 auteurs (les followees et l'utilisateur lui-même), triée par date décroissante avec une limite de 20, et un index `(author, created desc)` existe. Le temps ne devrait donc dépendre ni de U (le nombre total d'utilisateurs n'intervient pas dans une requête par auteur) ni de P (l'index évite de parcourir tous les posts d'un auteur pour n'en garder que 20). Pour F, je m'attendais à une croissance modérée, puisque Datastore éclate le `IN` en sous-requêtes qu'il fusionne. Je n'avais pas prévu que le `try/except` du code pouvait changer de chemin d'exécution.
 
-- clone the course repository : 
-```
-git clone https://gitlab.univ-nantes.fr/molli-p/tinyinsta-2026.git
-cd tinyinsta-2026
-```
+**Protocole.** Version `fixed1`, un seul utilisateur Locust (`-u 1`), 60 s par jeu de données, après un échauffement de 15 s.
 
-* Install dependencies
-```sh
-pip install -r requirements.txt
-```
+![fig1a](figures/fig1a.png)
 
-* Deploy the app:
+*Fig. 1a. Temps serveur médian selon U (avec P=20, F=20) et selon P (avec U=100, F=20). Version `fixed1`, `-u 1`. Données : `figures/fig1a.csv`.*
 
-```sh
-gcloud app deploy
-```
+![fig1b](figures/fig1b.png)
 
-* [OPTIONAL] Index does not matter:
+*Fig. 1b. Temps serveur et latence client médians selon F (U=120, P=20). Version `fixed1`, `-u 1`. Données : `figures/fig1b.csv`.*
 
-```sh
-gcloud app deploy index.yaml
-# or
-gcloud datastore indexes create index.yaml
-```
+Facteurs U et P :
 
-* open the URL address of the you application, create account, post, follow. Does it Works?? If something is wrong where to find the error ?? 
-  * See the prof
+{{P1_TABLE}}
 
+Facteur F (extrait ; les 20 valeurs sont dans `figures/fig1b.csv`) :
 
-* How many servers are working for this app?? How much are you paying for running this app ? What is the cloud model for this app (Iaas, Paas, Saas). What is the Platform in PaaS ??
+{{P1_F_TABLE}}
 
-* See the impact in the datastore: do you see your data ?
-  * See the prof
+**Résultats.** U et P ne changent presque rien : multiplier le nombre d'utilisateurs par 100 ou le nombre de posts par 100 laisse le temps serveur entre {{UP_MIN}} et {{UP_MAX}} ms. C'est conforme à mon hypothèse.
 
-* How much are you paying for hosting these data in this store ?? 
-* What is the consistency of this store ?
-* What is the sharding strategy of this store ? How to be sure of that ? 
-* What queries can you write with store (expressivity)
+Pour F, l'hypothèse n'est confirmée qu'en partie. Le temps augmente très peu tant que F est petit, puis il est multiplié par {{F_BREAK_RATIO}} entre F={{F_BREAK_FROM}} et F={{F_BREAK_TO}}, et croît ensuite linéairement. Ce qui m'avait échappé : le code ne reste pas sur la même requête. Au-delà d'un certain nombre d'auteurs, le `IN` unique échoue (probablement à cause d'une limite sur le nombre de valeurs d'un `IN` dans Firestore ; je n'ai pas vérifié la valeur exacte dans la documentation). Les deux `except` des lignes 57 et 65 de `main.py` avalent l'erreur sans rien signaler, et le code se rabat sur la boucle des lignes 66 à 71 : une requête séquentielle par auteur, puis un tri côté serveur. Les mesures sont cohérentes avec ce scénario : à partir de la rupture, le temps serveur vaut environ {{PER_AUTHOR_MS}} ms par auteur, quel que soit F, ce qui est la signature d'une boucle séquentielle. Je n'ai pas de preuve directe du changement de chemin (un log, par exemple), seulement cette rupture de courbe et cette proportionnalité.
 
-## HTTP Endpoints
+**Part du réseau.** La différence entre la latence client médiane et le temps serveur médian est {{NETWORK}}. Le réseau et le passage par le frontend de la plateforme représentent donc un coût fixe de cet ordre, qui ne dépend pas de la taille des données.
 
-- `/` — HTML UI for simple interactions
-- `POST /login` — login with a username (no password)
-- `POST /post` — create a new post (form)
-- `POST /follow` — follow another user (form)
-- `GET /api/timeline?user=<username>&limit=<n>` — JSON timeline for a user (default limit 20). Response headers: `X-Instance` (App Engine instance that served the request) and `Server-Timing: timeline;dur=<ms>` (time spent in `get_timeline` on the server)
-- `POST /admin/seed` — server-side seed (requires `SEED_TOKEN` via header `X-Seed-Token` or `token` param)
+**Entités lues et coût.** Je compte 1 lecture pour l'entité `User`, plus les posts renvoyés par la requête : au plus 20 tant que le `IN` fonctionne, et dans la boucle de repli jusqu'à 20 posts par auteur, soit jusqu'à 20 × (F+1) entités avant le tri. Ce comptage est une hypothèse à confronter à la facture. U et P n'interviennent pas dans ce nombre (tant que chaque auteur a au moins 20 posts).
 
-Example server-side seed call:
+{{COST_TABLE}}
 
-```sh
-curl -X POST \
-  -H "X-Seed-Token: change-me-seed-token" \
-  "https://<YOUR_APP>.appspot.com/admin/seed?users=8&posts=100&follows_min=1&follows_max=4&prefix=load"
-```
+### Partie 2 : capacité
 
-## Benchmark toolkit (project)
+**Hypothèse.** L'application est lancée par `gunicorn -b :$PORT main:app`, sans option : un seul worker synchrone par instance. Une instance ne devrait donc traiter qu'une requête à la fois, et sa capacité maximale devrait valoir environ 1 / temps serveur, soit {{PRED_CAPACITY}} requêtes par seconde avec le temps serveur de référence de {{BASE_SERVER_MS}} ms. Le débit maximal devrait croître à peu près linéairement avec le nombre d'instances, et la latence médiane devrait exploser au-delà de la saturation, puisque les requêtes font la queue.
 
-Step-by-step instructions for Cloud Shell (in French): [bench/README.md](bench/README.md).
+**Protocole.** Versions `fixed1`, `fixed2`, `fixed4`, jeu `base` (U=1000, P=20, F=20), concurrence C ∈ {1, 2, 4, 8, 16, 32, 64}, 60 s par point, après un échauffement de 20 s ; une version à la fois.
 
-The project uses the tools below (`bench/` is not uploaded to App Engine). Install them in Cloud Shell:
+![fig2a](figures/fig2a.png)
 
-```sh
-pip install -r bench/requirements.txt
-```
+*Fig. 2a. Débit selon la concurrence C, une courbe par N. Jeu base, U=1000, P=20, F=20. Données : `figures/fig2a.csv`.*
 
-**Data generator** — exact parameters: `U` users, each with exactly `P` posts and following exactly `F` other users of the same dataset. Each dataset has its own prefix; re-running a prefix *adds* posts, so purge first.
+![fig2b](figures/fig2b.png)
 
-```sh
-python bench/seed_exact.py --prefix base --users 1000 --posts-per-user 20 --followees 20
-python bench/seed_exact.py --prefix base --purge                  # delete the whole dataset
-python bench/seed_exact.py --prefix base --users 1000 --posts-per-user 20 --followees 20 --dry-run
-```
+*Fig. 2b. Latence médiane mesurée et prédiction de la loi de Little (C / débit), jeu base. Données : `figures/fig2b.csv`.*
 
-User names are `<prefix>_u00000 … <prefix>_u<U-1>`.
+{{P2_RESULTS}}
 
-**Deployment variants**
+### Partie 3 : correction
 
-| Configuration | Command | Version URL |
-|---|---|---|
-| Autoscaling, at most 10 instances (`app.yaml`) | `gcloud app deploy --version auto-r1 --no-promote` | `https://auto-r1-dot-<PROJECT>.<REGION>.r.appspot.com` |
-| Exactly N instances, no autoscaling | `./deploy_fixed.sh N` | `https://fixedN-dot-<PROJECT>.<REGION>.r.appspot.com` |
+**Goulot choisi.** La concurrence par instance : un seul worker synchrone traite une requête à la fois (voir partie 2).
 
-Fixed-instance versions are billed as long as they run: `gcloud app versions stop fixedN` when you are done.
+**Modification.** `gunicorn -b :$PORT --workers 1 --threads 8 main:app`, déployée dans les versions `threadsN` avec `deploy_threads.sh`, puis mesurée avec exactement le même protocole que la partie 2 (`bench/run_part3.sh`).
 
-**Load generator** — [Locust](https://locust.io), closed loop, one distinct TinyInsta user per Locust user, one CSV line per request (`T_START, LATENCY_MS, STATUS, INSTANCE, SERVER_MS, ERROR, USERS`):
+**Hypothèse.** Une requête de timeline passe l'essentiel de son temps à attendre Datastore (entrées-sorties). Avec 8 threads, une instance peut faire avancer plusieurs requêtes pendant ces attentes, donc la capacité par instance devrait augmenter nettement. Le gain devrait cependant rester borné par le processeur de l'instance et par le verrou global de l'interpréteur Python, qui empêche deux threads d'exécuter du code Python en même temps.
 
-```sh
-# constant load: 16 concurrent users for 75 s
-TINY_PREFIX=base TINY_USERS=1000 TINY_LOG=raw/run.csv \
-  locust -f bench/locustfile.py --headless -u 16 -r 16 -t 75s --only-summary --host <VERSION_URL>
+![fig3](figures/fig3.png)
 
-```
+*Fig. 3. Débit avant (workers synchrones) et après (8 threads) selon C et N. Jeu base, U=1000, P=20, F=20. Données : `figures/fig3.csv`.*
 
-## GQL & Datastore notes
+{{P3_RESULTS}}
 
-The timeline query used by the app is roughly:
+## 3. Tableau des verdicts
 
-```sql
-SELECT * FROM Post WHERE author IN @authors ORDER BY created DESC
-```
+| Dimension | Passe à l'échelle ? | Jusqu'où ? | Pourquoi (mécanisme) | Preuve |
+|---|---|---|---|---|
+| Utilisateurs (U) | Oui | Jusqu'à 10 000 (testé) | La requête est un accès par index sur les auteurs suivis ; le nombre total d'utilisateurs n'intervient pas | Fig. 1a |
+| Posts par utilisateur (P) | Oui | Jusqu'à 1 000 par utilisateur (testé) | L'index `(author, created desc)` avec `limit` n'examine qu'une poignée de posts par auteur | Fig. 1a |
+| Followees (F) | Non, au-delà de F={{F_BREAK_FROM}} | Rupture entre F={{F_BREAK_FROM}} et F={{F_BREAK_TO}} (×{{F_BREAK_RATIO}}) | Au-delà de la limite du `IN`, repli sur une requête séquentielle par auteur (~{{PER_AUTHOR_MS}} ms chacune) | Fig. 1b |
+{{VERDICT_N_ROW}}
 
-Consistency and transactions: the app runs on Firestore in Datastore mode.
+## 4. Validité
 
-- Lookups and queries, including non-ancestor queries, are strongly consistent by default.
-- Transactions are ACID and may span any entities, even entities stored on different partitions (distributed transactions, serializable isolation).
-- The database's concurrency mode decides how conflicting transactions are handled: `PESSIMISTIC` (locks) or `OPTIMISTIC` (validation at commit; a conflicting transaction fails and must be retried).
-- Databases automatically upgraded from legacy Cloud Datastore may still run in `OPTIMISTIC_WITH_ENTITY_GROUPS`, which keeps the legacy limits: at most 25 entity groups per transaction and 1 write per second per entity group. Check the mode of your database in the console, or with `gcloud firestore databases describe --database='(default)'` (field `concurrencyMode`, requires the Firestore API).
+1. **Instances ayant réellement servi les mesures.** {{VALID_INSTANCES}}
+2. **Indépendance des runs et ordre.** Les runs de chaque partie sont enchaînés dans l'ordre des scripts `run_part*.sh`, sur les mêmes instances, avec un échauffement avant chaque série (et 5 s de pause entre deux valeurs de C pour la partie 2). Les runs ne sont donc pas strictement indépendants : un effet de cache ou de démarrage à chaud sur une instance a pu bénéficier aux runs suivants. Je n'ai pas fait de seconde passe dans l'ordre inverse pour le mesurer ; la stabilité des médianes pour U, P et F petit suggère que l'effet est faible.
+3. **Part du réseau.** {{NETWORK}} (partie 1).
+4. **Échecs et codes HTTP.** {{VALID_FAILS}}
+5. **Chemin de code réellement exercé.** Deux limites. D'abord, avec `-u 1`, le Locust fourni n'interroge qu'un seul utilisateur (`<préfixe>_u00000`) : les médianes de la partie 1 portent donc sur un seul compte et non sur un échantillon. Ensuite, la courbe en F correspond à deux chemins de code différents (`IN` unique, puis boucle séquentielle) ; c'est la rupture de la courbe qui me l'a révélé, et non une vérification directe.
+6. **Coût de la campagne.** Voir la section 5.
 
-## Troubleshooting: Cloud Build / staging bucket error
+## 5. Coût de la campagne
 
-If you encounter an error like:
-
-```
-Failed to create cloud build: ... invalid bucket "staging.<PROJECT>.appspot.com"; service account ... does not have access
-```
-
-Check the following:
-
-1. Required services are enabled:
-
-```sh
-gcloud services enable appengine.googleapis.com cloudbuild.googleapis.com iam.googleapis.com storage.googleapis.com
-```
-
-2. Ensure the App Engine service account has sufficient permissions on the staging bucket. For example, grant storage admin at project level (adjust to least privilege required):
-
-```sh
-PROJECT_ID="<YOUR_PROJECT>"
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-  --member="serviceAccount:${PROJECT_ID}@appspot.gserviceaccount.com" \
-  --role="roles/storage.admin"
-```
-
-3. If the staging bucket is missing, create it and grant the service account object admin on the bucket:
-
-```sh
-gsutil mb -p "$PROJECT_ID" -l europe-west1 "gs://staging.${PROJECT_ID}.appspot.com"
-gsutil iam ch serviceAccount:${PROJECT_ID}@appspot.gserviceaccount.com:objectAdmin "gs://staging.${PROJECT_ID}.appspot.com"
-```
-
-Index deployment (if GCP prompts for missing indexes):
-
-```sh
-gcloud datastore indexes create index.yaml || gcloud app deploy index.yaml
-```
-
-## License
-MIT
+{{COST_SECTION}}
