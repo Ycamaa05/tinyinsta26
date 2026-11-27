@@ -100,5 +100,5 @@ Pour F, elle ne l'est qu'à moitié. Le temps croît à peine pour les petites v
 3. **Part du réseau.** {{NETWORK}} (partie 1).
 4. **Échecs et codes HTTP.** {{VALID_FAILS}}
 5. **Chemin de code réellement exercé.** Deux réserves. Avec `-u 1`, le Locust fourni ne sollicite qu'un seul utilisateur (`<préfixe>_u00000`) : les médianes de la partie 1 décrivent donc un seul compte, pas un échantillon. Et la courbe en F recouvre deux chemins de code (`IN` unique, puis boucle séquentielle) ; c'est la rupture de la courbe qui me l'a fait découvrir, je ne l'ai pas vérifié directement.
-6. **Coût de la campagne.** Voir la section 5.
+
 
